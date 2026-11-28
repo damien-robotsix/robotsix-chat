@@ -85,10 +85,6 @@ class DiagnosticStore(JsonStoreBase[DiagnosticBundle]):
         cat = category.strip().lower()
         return [e for e in self._items.values() if e.category.strip().lower() == cat]
 
-    def get_event(self, event_id: str) -> DiagnosticBundle | None:
-        """Return the event for *event_id*, or ``None`` if unknown."""
-        return self._items.get(event_id)
-
     def events_since(
         self, since: datetime, category: str = ""
     ) -> list[DiagnosticBundle]:
