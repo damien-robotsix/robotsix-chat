@@ -301,6 +301,21 @@ the image-scan docker build across all retries and requiring a fixing_ci correct
 `zlib1g="1:1.3.*"`. The Dockerfile's existing `X.Y.*`-glob convention (perl-base, libsqlite3-0, apt,
 libapt-pkg7.0) already implies this; the rule makes the epoch requirement explicit up front.
 
+**Rule:** When adding or editing an entry in vulture_whitelist.py, write it as an
+`_ = Symbol.attr` assignment (e.g. `_ = ConversationStore.record_for_owner`), never a bare
+`Symbol.attr` statement with `# noqa: B018`. The assignment keeps the attribute load visible to
+vulture while binding a name, so it satisfies both vulture and CodeQL's
+`py/ineffectual-statement`; a bare expression triggers a CodeQL fixing_ci cycle.
+
+**Rationale:** 20261128T211255Z-diagnosticstore-get-event-is-an-orphaned-0f49 (PR #2338): the
+implement shipped bare whitelist statements (with `# noqa: B018`), and CodeQL flagged four
+`py/ineffectual-statement` alerts as in-diff must-fix, requiring a fixing_ci conversion to
+`_ = <attr>` and a revert of the now-unneeded `# noqa: B018` comments. The `_ = ` form is the
+established post-fix convention for the newly-added entries.
+
+**Provenance:** proposed by retrospect from
+20261128T211255Z-diagnosticstore-get-event-is-an-orphaned-0f49
+
 ## Testing conventions
 
 Tests for module `robotsix_chat.<module>` live under `tests/<module>/`, mirroring the per-module
