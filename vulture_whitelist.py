@@ -5,7 +5,6 @@
 from src.robotsix_chat.chat.conversation import ConversationStore
 from src.robotsix_chat.config import SYSTEM_PROMPT_VERSION, Settings
 from src.robotsix_chat.diagnostics.fixes import FixProposalStore
-from src.robotsix_chat.diagnostics.store import DiagnosticStore
 from src.robotsix_chat.memory.base import ChatMemory
 
 # pydantic hook — called by pydantic's model initialisation machinery
@@ -14,12 +13,12 @@ Settings.model_post_init  # noqa: B018  # unused method (pydantic hook)
 Settings.model_post_init.__context  # noqa: B018  # unused variable (pydantic param)
 
 # conversation.py — public API consumed from tests/test_conversation.py
-ConversationStore.record_for_owner  # noqa: B018  # unused method (used from tests)
+_ = ConversationStore.record_for_owner  # unused method (used from tests)
 
 # conversation.py — subject-aware trim API, exercised from
 # tests/chat/test_conversation.py.
-ConversationStore.has_new_input_since_trim  # noqa: B018  # unused method (trim, not yet wired)
-ConversationStore.trim_session  # noqa: B018  # unused method (trim, not yet wired)
+_ = ConversationStore.has_new_input_since_trim  # unused method (trim, not yet wired)
+_ = ConversationStore.trim_session  # unused method (trim, not yet wired)
 
 # memory/base.py + memory/component.py — the ChatMemory ``remember`` protocol
 # parameter is deliberately ignored by every current implementation (writes
@@ -31,6 +30,4 @@ SYSTEM_PROMPT_VERSION  # noqa: B018  # unused variable (used from tests)
 
 # diagnostics/ — store + proposal accessors for the in-progress diagnostics
 # feature; defined ahead of their callers (see the diagnostics child tickets)
-FixProposalStore.get_proposal  # noqa: B018  # unused method (diagnostics, not yet wired)
-DiagnosticStore.record_event  # noqa: B018  # unused method (diagnostics, not yet wired)
-DiagnosticStore.get_event  # noqa: B018  # unused method (diagnostics, not yet wired)
+_ = FixProposalStore.get_proposal  # unused method (diagnostics, not yet wired)
