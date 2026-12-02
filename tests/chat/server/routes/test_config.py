@@ -1854,7 +1854,8 @@ def test_put_config_hot_reloads_periodic_presets(
 
     # Firing the preset uses the new definition.
     asyncio.run(scheduler.fire("nightly"))  # type: ignore[attr-defined]
-    assert submitted and "NEW prompt" in submitted[-1][1]
+    assert submitted
+    assert "NEW prompt" in submitted[-1][1]
 
 
 def test_put_config_without_periodic_change_does_not_reload(
