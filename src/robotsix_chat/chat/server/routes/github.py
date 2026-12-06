@@ -110,14 +110,15 @@ async def _github_endpoint(
     return owner, repo, body
 
 
-async def _check_installation_scope(
+async def _list_installation_repos(
     request: Request,
-    repo_full_name: str,
-) -> DirectRepoClient:
-    """Check that *repo_full_name* is in the installation scope.
+) -> tuple[DirectRepoClient, list[str]]:
+    """Build a ``DirectRepoClient`` and list the installation-scope repos.
 
-    Returns a ``DirectRepoClient`` ready for API calls.
-    Raises ``HTTPException`` on failure (404/502).
+    Returns ``(client, allowed)`` where *allowed* is the list of
+    ``owner/name`` repos in the installation scope.  Raises
+    ``HTTPException(502)`` if the GitHub API call fails — the single
+    definition of that error path shared across the github routes.
     """
     direct_repo = request.app.state.direct_repo_settings
     client = DirectRepoClient(direct_repo)
@@ -128,6 +129,19 @@ async def _check_installation_scope(
         raise HTTPException(
             status_code=502, detail=f"GitHub API error: {exc}"
         ) from None
+    return client, allowed
+
+
+async def _check_installation_scope(
+    request: Request,
+    repo_full_name: str,
+) -> DirectRepoClient:
+    """Check that *repo_full_name* is in the installation scope.
+
+    Returns a ``DirectRepoClient`` ready for API calls.
+    Raises ``HTTPException`` on failure (404/502).
+    """
+    client, allowed = await _list_installation_repos(request)
 
     if repo_full_name not in allowed:
         raise HTTPException(
@@ -263,17 +277,8 @@ async def github_repo_create_endpoint(request: Request) -> JSONResponse:
         )
 
     # -- scope check -------------------------------------------------------
-    direct_repo = request.app.state.direct_repo_settings
-    client = DirectRepoClient(direct_repo)
-    try:
-        allowed = await client.list_installation_repos()
-    except Exception as exc:
-        logger.exception("Failed to list installation repos")
-        raise HTTPException(
-            status_code=502, detail=f"GitHub API error: {exc}"
-        ) from None
-
     org = settings.github_org
+    client, allowed = await _list_installation_repos(request)
     if not any(r.startswith(f"{org}/") for r in allowed):
         raise HTTPException(
             status_code=404,
