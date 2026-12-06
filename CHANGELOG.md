@@ -69,6 +69,13 @@ Everything below predates the release-please migration and was
 maintained by hand or by towncrier. It is kept verbatim; new entries
 are added above by release-please.
 
+## [0.32.3](https://github.com/damien-robotsix/robotsix-chat/compare/v0.32.2...v0.32.3) (2026-12-06)
+
+
+### Bug Fixes
+
+* **deps:** bump filelock 4.2.4 → 4.3.3 to clear 30 dependency-audit advisories (20261206T051725Z-ci-failure-scheduled-dependency-audit-on-522d) ([#2349](https://github.com/damien-robotsix/robotsix-chat/issues/2349)) ([a683b6e](https://github.com/damien-robotsix/robotsix-chat/commit/a683b6ed8034cf8357e43d868c102aa8ab0acd64))
+
 ## [0.32.2](https://github.com/damien-robotsix/robotsix-chat/compare/v0.32.1...v0.32.2) (2026-11-22)
 
 
