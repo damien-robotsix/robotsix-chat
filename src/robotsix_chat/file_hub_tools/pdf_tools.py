@@ -241,6 +241,72 @@ def render_pdf_page(
             pdf.close()
 
 
+def _import_overlay_deps() -> tuple[Any, Any, Any]:
+    """Import reportlab canvas + pypdf reader/writer, raising PdfError once.
+
+    Returns ``(rl_canvas, PdfReader, PdfWriter)``.  Both lazy imports
+    live here so the guard and its error message are defined in one
+    place for every overlay function.
+    """
+    try:
+        from reportlab.pdfgen import canvas as rl_canvas
+    except ImportError:
+        raise PdfError(
+            "PDF overlay requires the ``reportlab`` package. "
+            "Install it with: pip install reportlab"
+        ) from None
+    try:
+        from pypdf import PdfReader, PdfWriter
+    except ImportError:
+        raise PdfError(
+            "PDF tools require the ``pypdf`` package. "
+            "Install it with: pip install pypdf"
+        ) from None
+    return rl_canvas, PdfReader, PdfWriter
+
+
+def _apply_overlays(
+    rl_canvas: Any,
+    pdf_reader: Any,
+    writer: Any,
+    reader: Any,
+    overlays: list[dict[str, Any]],
+    draw_fn: Any,
+) -> None:
+    """Merge per-page overlay drawings into *writer*.
+
+    Overlays are grouped by page, then each page that has overlays gets
+    an in-memory overlay PDF drawn via *draw_fn* (called as
+    ``draw_fn(canvas, page_overlays)``) and merged into the matching
+    writer page with ``merge_page``.
+    """
+    # Group overlays by page.
+    by_page: dict[int, list[dict[str, Any]]] = {}
+    for ov in overlays:
+        by_page.setdefault(ov["page"], []).append(ov)
+
+    for page_idx, page in enumerate(reader.pages):
+        writer.add_page(page)
+        page_overlays = by_page.get(page_idx, [])
+        if not page_overlays:
+            continue
+
+        # Get the page dimensions.
+        media_box = page.mediabox
+        pw = float(media_box.width)
+        ph = float(media_box.height)
+
+        # Build an overlay PDF in memory.
+        buf = io.BytesIO()
+        c = rl_canvas.Canvas(buf, pagesize=(pw, ph))
+        draw_fn(c, page_overlays)
+        c.save()
+        buf.seek(0)
+
+        overlay_page = pdf_reader(buf).pages[0]
+        writer.pages[page_idx].merge_page(overlay_page)
+
+
 def overlay_text(
     pdf_path: Path,
     overlays: list[dict[str, Any]],
@@ -271,56 +337,18 @@ def overlay_text(
 
     """
     _require_pdf(pdf_path)
-    try:
-        from reportlab.pdfgen import canvas as rl_canvas
-    except ImportError:
-        raise PdfError(
-            "PDF overlay requires the ``reportlab`` package. "
-            "Install it with: pip install reportlab"
-        ) from None
+    rl_canvas, pdf_reader, pdf_writer = _import_overlay_deps()
+    reader = pdf_reader(str(pdf_path))
+    writer = pdf_writer()
 
-    try:
-        from pypdf import PdfReader, PdfWriter
-    except ImportError:
-        raise PdfError(
-            "PDF tools require the ``pypdf`` package. "
-            "Install it with: pip install pypdf"
-        ) from None
-
-    reader = PdfReader(str(pdf_path))
-    writer = PdfWriter()
-
-    # Group overlays by page.
-    by_page: dict[int, list[dict[str, Any]]] = {}
-    for ov in overlays:
-        pg = ov["page"]
-        by_page.setdefault(pg, []).append(ov)
-
-    for page_idx, page in enumerate(reader.pages):
-        writer.add_page(page)
-        page_overlays = by_page.get(page_idx, [])
-        if not page_overlays:
-            continue
-
-        # Get the page dimensions.
-        media_box = page.mediabox
-        pw = float(media_box.width)
-        ph = float(media_box.height)
-
-        # Build an overlay PDF in memory.
-        buf = io.BytesIO()
-        c = rl_canvas.Canvas(buf, pagesize=(pw, ph))
+    def _draw_text(c: Any, page_overlays: list[dict[str, Any]]) -> None:
         for ov in page_overlays:
             font_size = ov.get("font_size", 12)
             font_name = ov.get("font_name", "Helvetica")
             c.setFont(font_name, font_size)
             c.drawString(ov["x"], ov["y"], ov["text"])
-        c.save()
-        buf.seek(0)
 
-        overlay_reader = PdfReader(buf)
-        overlay_page = overlay_reader.pages[0]
-        writer.pages[page_idx].merge_page(overlay_page)
+    _apply_overlays(rl_canvas, pdf_reader, writer, reader, overlays, _draw_text)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("wb") as fh:
@@ -371,21 +399,7 @@ def overlay_images(
 
     """
     _require_pdf(pdf_path)
-    try:
-        from reportlab.pdfgen import canvas as rl_canvas
-    except ImportError:
-        raise PdfError(
-            "PDF overlay requires the ``reportlab`` package. "
-            "Install it with: pip install reportlab"
-        ) from None
-
-    try:
-        from pypdf import PdfReader, PdfWriter
-    except ImportError:
-        raise PdfError(
-            "PDF tools require the ``pypdf`` package. "
-            "Install it with: pip install pypdf"
-        ) from None
+    rl_canvas, pdf_reader, pdf_writer = _import_overlay_deps()
 
     # --- validate all images before mutating anything ---
     for ov in overlays:
@@ -400,29 +414,10 @@ def overlay_images(
                 "(SVG is not yet supported — convert to PNG first)"
             )
 
-    reader = PdfReader(str(pdf_path))
-    writer = PdfWriter()
+    reader = pdf_reader(str(pdf_path))
+    writer = pdf_writer()
 
-    # Group overlays by page.
-    by_page: dict[int, list[dict[str, Any]]] = {}
-    for ov in overlays:
-        pg = ov["page"]
-        by_page.setdefault(pg, []).append(ov)
-
-    for page_idx, page in enumerate(reader.pages):
-        writer.add_page(page)
-        page_overlays = by_page.get(page_idx, [])
-        if not page_overlays:
-            continue
-
-        # Get the page dimensions.
-        media_box = page.mediabox
-        pw = float(media_box.width)
-        ph = float(media_box.height)
-
-        # Build an overlay PDF in memory.
-        buf = io.BytesIO()
-        c = rl_canvas.Canvas(buf, pagesize=(pw, ph))
+    def _draw_image(c: Any, page_overlays: list[dict[str, Any]]) -> None:
         for ov in page_overlays:
             img_path = ov["image_path"]
             width = ov.get("width")
@@ -451,12 +446,8 @@ def overlay_images(
                 height=height,
                 mask="auto" if Path(img_path).suffix.lower() == ".png" else None,
             )
-        c.save()
-        buf.seek(0)
 
-        overlay_reader = PdfReader(buf)
-        overlay_page = overlay_reader.pages[0]
-        writer.pages[page_idx].merge_page(overlay_page)
+    _apply_overlays(rl_canvas, pdf_reader, writer, reader, overlays, _draw_image)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("wb") as fh:
