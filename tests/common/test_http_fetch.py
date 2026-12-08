@@ -13,12 +13,11 @@ from unittest import mock
 import httpcore
 import httpx
 import pytest
-
 from robotsix_http.safety import SSRFGuardTransport
 
 from robotsix_chat.common.http_fetch import (
-    _FleetExemptBackend,
     _check_hostname_allowlist,
+    _FleetExemptBackend,
     _host_is_private,
     _validate_url_scheme,
     build_ssrf_guarded_client,
@@ -414,9 +413,11 @@ class TestBuildSSRFGuardedClient:
     """The factory builds a shared SSRF-guarded httpx client."""
 
     def test_client_uses_shared_transport_and_forwards_config(self) -> None:
-        """The client's transport is the shared SSRFGuardTransport, and the
-        timeout / follow_redirects / max_redirects options are forwarded to
-        the client."""
+        """The client's transport is the shared SSRFGuardTransport.
+
+        The timeout / follow_redirects / max_redirects options are
+        forwarded to the client.
+        """
         client = build_ssrf_guarded_client(
             timeout=5.0,
             fleet_hosts=set(),
@@ -440,15 +441,15 @@ class TestBuildSSRFGuardedClient:
     def test_client_non_empty_fleet_hosts_wraps_guard_for_exemption(self) -> None:
         """Non-empty fleet_hosts wraps the shared guard for the exemption."""
         client = build_ssrf_guarded_client(timeout=5.0, fleet_hosts={"mail"})
-        assert isinstance(
-            client._transport._pool._network_backend, _FleetExemptBackend
-        )
+        assert isinstance(client._transport._pool._network_backend, _FleetExemptBackend)
 
     def test_client_ignores_environment_proxies(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """trust_env=False on both client and transport: an env proxy can never
-        route around the guard."""
+        """trust_env=False on both client and transport.
+
+        An env proxy can never route around the guard.
+        """
         monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
         monkeypatch.setenv("ALL_PROXY", "http://proxy.invalid:3128")
         client = build_ssrf_guarded_client(timeout=5.0, fleet_hosts=set())
