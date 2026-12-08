@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 import httpcore
 import httpx
+from robotsix_http.safety import SSRFGuardTransport
 
 if TYPE_CHECKING:
     from robotsix_chat.config import CentralDeploySettings
@@ -116,63 +117,38 @@ def _host_is_private(host: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Connection-layer SSRF guard — validates the resolved IP at connect time
+# Connection-layer SSRF guard — shared transport + chat-local fleet exemption
 # ---------------------------------------------------------------------------
 
 
-class _SSRFGuardBackend(httpcore.AsyncNetworkBackend):
-    """Resolve and validate the target IP at connect time, then connect to it.
+class _FleetExemptBackend(httpcore.AsyncNetworkBackend):
+    """Wrap the shared SSRF guard, letting fleet hosts connect by name.
 
-    This closes the TOCTOU / DNS-rebinding gap that a pre-flight
-    ``getaddrinfo`` check leaves open: the IP validated here is the IP the
-    socket connects to, because the resolved literal is passed straight to
-    the inner backend (``getaddrinfo`` on an IP literal returns that literal,
-    so no second, unchecked resolution can occur).
+    The shared :class:`robotsix_http.safety.SSRFGuardTransport` validates the
+    resolved IP of every connection and has no mechanism to exempt a host from
+    the private-IP block — its ``allowlist`` is a restrictive hostname
+    allowlist, never an SSRF exemption. Fleet-component hosts must therefore
+    keep a chat-local exemption: their internal container addresses are
+    private by design (the operator granted access by enabling chat access on
+    the component).
 
-    Fleet-component hosts are exempt — their internal container addresses are
-    private by design, and the operator granted access by enabling chat access
-    on the component.
+    This backend delegates every *non-fleet* host to the shared guarded
+    backend (which validates the resolved IP at connect time and pins the
+    connection to the validated literal, closing the TOCTOU / DNS-rebinding
+    gap). A host in *fleet_hosts* connects **by name** straight to the
+    underlying raw network backend with no private-IP validation.
     """
 
     def __init__(
         self,
         fleet_hosts: set[str],
-        inner: httpcore.AsyncNetworkBackend | None = None,
+        guarded_backend: httpcore.AsyncNetworkBackend,
     ) -> None:
-        self._fleet_hosts = fleet_hosts
-        self._inner: httpcore.AsyncNetworkBackend = (
-            inner if inner is not None else httpcore.AnyIOBackend()
-        )
-
-    def _resolve_and_validate(self, host: str) -> str:
-        """Return a validated IP literal to connect to, or raise ``ConnectError``.
-
-        Fleet-component hosts pass through unresolved (connected by name).
-        Any other host is resolved and the first non-blocked IP is returned;
-        if every resolved address is blocked (or resolution fails), the
-        connection is refused.
-        """
-        if host in self._fleet_hosts:
-            return host
-        try:
-            addrinfo = socket.getaddrinfo(host, None)
-        except socket.gaierror as exc:
-            raise httpcore.ConnectError(
-                f"Cannot resolve host {host!r} — SSRF protection refused "
-                "the connection."
-            ) from exc
-        for _, _, _, _, sockaddr in addrinfo:
-            ip_str = str(sockaddr[0])
-            try:
-                ip = ipaddress.ip_address(ip_str)
-            except ValueError:
-                continue
-            if not _ip_is_blocked(ip):
-                return ip_str
-        raise httpcore.ConnectError(
-            f"Host {host!r} resolves only to private/internal addresses — "
-            "SSRF protection blocked the connection."
-        )
+        self._fleet_hosts: set[str] = fleet_hosts
+        self._guard: httpcore.AsyncNetworkBackend = guarded_backend
+        # The shared guard wraps the raw backend; reach through to it so a
+        # fleet host can connect by name without any validation.
+        self._raw: httpcore.AsyncNetworkBackend = guarded_backend._backend  # type: ignore[attr-defined]
 
     async def connect_tcp(
         self,
@@ -182,9 +158,16 @@ class _SSRFGuardBackend(httpcore.AsyncNetworkBackend):
         local_address: str | None = None,
         socket_options: object = None,
     ) -> httpcore.AsyncNetworkStream:
-        target = self._resolve_and_validate(host)
-        return await self._inner.connect_tcp(
-            target,
+        if host in self._fleet_hosts:
+            return await self._raw.connect_tcp(
+                host,
+                port,
+                timeout=timeout,
+                local_address=local_address,
+                socket_options=socket_options,  # type: ignore[arg-type]
+            )
+        return await self._guard.connect_tcp(
+            host,
             port,
             timeout=timeout,
             local_address=local_address,
@@ -197,30 +180,15 @@ class _SSRFGuardBackend(httpcore.AsyncNetworkBackend):
         timeout: float | None = None,
         socket_options: object = None,
     ) -> httpcore.AsyncNetworkStream:
-        return await self._inner.connect_unix_socket(
+        # Always routed through the guard, which refuses unix sockets.
+        return await self._guard.connect_unix_socket(
             path,
             timeout=timeout,
             socket_options=socket_options,  # type: ignore[arg-type]
         )
 
     async def sleep(self, seconds: float) -> None:
-        await self._inner.sleep(seconds)
-
-
-class SSRFGuardPool(httpcore.AsyncConnectionPool):
-    """Connection pool that opens every connection through the SSRF guard.
-
-    Each connection — including each redirect hop — is opened through
-    :class:`_SSRFGuardBackend`, so the resolved IP is validated at connect
-    time.
-    """
-
-    def __init__(self, fleet_hosts: set[str], **kwargs: object) -> None:
-        """Wire an :class:`_SSRFGuardBackend` for *fleet_hosts* into the pool."""
-        super().__init__(
-            network_backend=_SSRFGuardBackend(fleet_hosts),
-            **kwargs,  # type: ignore[arg-type]
-        )
+        await self._raw.sleep(seconds)
 
 
 def build_ssrf_guarded_client(
@@ -232,21 +200,30 @@ def build_ssrf_guarded_client(
 ) -> httpx.AsyncClient:
     """Return an SSRF-guarded :class:`httpx.AsyncClient`.
 
-    The client validates the resolved IP of every connection against the SSRF
-    blocklist at connect time. Because each connection — including every
-    redirect hop httpx follows —
-    passes through :class:`SSRFGuardPool`, redirect targets are re-validated
-    automatically and the validated IP is the connected IP (TOCTOU closed).
-    Fleet-component *fleet_hosts* keep their exemption inside the pool.
+    The transport is :class:`robotsix_http.safety.SSRFGuardTransport`, which
+    validates the resolved IP of every connection at connect time. Because each
+    connection — including every redirect hop httpx follows — passes through
+    the guarded backend, redirect targets are re-validated automatically and
+    the validated IP is the connected IP (TOCTOU closed).
+
+    Fleet-component *fleet_hosts* keep a chat-local exemption: the shared
+    transport has no exemption mechanism, so when *fleet_hosts* is non-empty
+    the guarded backend is wrapped in :class:`_FleetExemptBackend`, which
+    connects fleet hosts by name (no private-IP validation) and delegates every
+    other host to the shared guard. When *fleet_hosts* is empty (the common
+    case) the shared guarded client is returned unmodified.
     """
     # trust_env=False on both transport and client: no environment proxy
     # (HTTP(S)_PROXY / ALL_PROXY) may route the fetch — and the SSRF check —
-    # around the guarded pool (ssrf-hardened-fetchers standard, "No proxy").
-    transport = httpx.AsyncHTTPTransport(trust_env=False)
-    # Replace the default pool with the SSRF-guarded one. The discarded pool
-    # was never opened, so nothing leaks; ssl_context defaults to httpcore's
-    # certifi-backed context.
-    transport._pool = SSRFGuardPool(fleet_hosts)
+    # around the guarded transport (ssrf-hardened-fetchers standard, "No
+    # proxy"). Build via SSRFGuardTransport + AsyncClient rather than
+    # guarded_async_client so the flag lands on both layers.
+    transport = SSRFGuardTransport(trust_env=False)
+    if fleet_hosts:
+        transport._pool._network_backend = _FleetExemptBackend(
+            fleet_hosts,
+            transport._pool._network_backend,
+        )
     return httpx.AsyncClient(
         transport=transport,
         timeout=timeout,
