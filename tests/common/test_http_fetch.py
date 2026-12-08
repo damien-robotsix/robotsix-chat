@@ -11,13 +11,15 @@ from typing import Any
 from unittest import mock
 
 import httpcore
+import httpx
 import pytest
 
+from robotsix_http.safety import SSRFGuardTransport
+
 from robotsix_chat.common.http_fetch import (
-    SSRFGuardPool,
+    _FleetExemptBackend,
     _check_hostname_allowlist,
     _host_is_private,
-    _SSRFGuardBackend,
     _validate_url_scheme,
     build_ssrf_guarded_client,
 )
@@ -308,7 +310,8 @@ class TestValidateUrlScheme:
 
 
 # ---------------------------------------------------------------------------
-# Connection-layer SSRF guard (_SSRFGuardBackend / SSRFGuardPool)
+# Connection-layer SSRF guard (shared SSRFGuardTransport + chat-local fleet
+# exemption via _FleetExemptBackend)
 # ---------------------------------------------------------------------------
 
 
@@ -338,114 +341,116 @@ class _FakeInnerBackend(httpcore.AsyncNetworkBackend):
         return None
 
 
-class TestSSRFGuardBackend:
-    """Connection-time validation closes the TOCTOU / DNS-rebinding gap."""
+class _FakeGuardBackend:
+    """Stands in for the shared guard backend, recording non-fleet targets."""
 
-    @pytest.mark.asyncio
-    async def test_connects_to_validated_public_ip(self) -> None:
-        """The guard connects to the resolved IP literal, not the hostname.
+    def __init__(self, inner: _FakeInnerBackend) -> None:
+        self._backend = inner  # the raw backend the guard wraps
+        self.connected_hosts: list[str] = []
 
-        Pinning to the validated IP is what closes TOCTOU: the IP validated
-        here is exactly the IP the socket connects to.
-        """
-        inner = _FakeInnerBackend()
-        backend = _SSRFGuardBackend(set(), inner=inner)
-        with mock.patch(
-            "robotsix_chat.common.http_fetch.socket.getaddrinfo",
-            return_value=_mock_addrinfo("93.184.216.34"),
-        ):
-            await backend.connect_tcp("example.com", 443)
-        assert inner.connected_host == "93.184.216.34"
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any = None,
+    ) -> Any:
+        self.connected_hosts.append(host)
+        return mock.MagicMock()
 
-    @pytest.mark.asyncio
-    async def test_blocks_when_connect_time_resolution_is_private(self) -> None:
-        """A host whose connect-time resolution is private is refused.
+    async def connect_unix_socket(
+        self, path: str, timeout: float | None = None, socket_options: Any = None
+    ) -> Any:
+        raise httpcore.ConnectError("unix socket blocked by the guard")
 
-        This is the DNS-rebinding case: even if a pre-flight check saw a
-        public IP, the guard re-resolves at connect time and blocks.
-        """
-        inner = _FakeInnerBackend()
-        backend = _SSRFGuardBackend(set(), inner=inner)
-        with (
-            mock.patch(
-                "robotsix_chat.common.http_fetch.socket.getaddrinfo",
-                return_value=_mock_addrinfo("10.0.0.1"),
-            ),
-            pytest.raises(httpcore.ConnectError),
-        ):
-            await backend.connect_tcp("rebind.evil", 80)
-        assert inner.connected_host is None  # never connected
+    async def sleep(self, seconds: float) -> None:
+        return None
 
-    @pytest.mark.asyncio
-    async def test_blocks_when_only_some_addresses_are_private(self) -> None:
-        """If every resolved address is blocked, the connection is refused."""
-        inner = _FakeInnerBackend()
-        backend = _SSRFGuardBackend(set(), inner=inner)
-        with (
-            mock.patch(
-                "robotsix_chat.common.http_fetch.socket.getaddrinfo",
-                return_value=_mock_addrinfo("169.254.169.254"),
-            ),
-            pytest.raises(httpcore.ConnectError),
-        ):
-            await backend.connect_tcp("metadata.evil", 80)
-        assert inner.connected_host is None
+
+class TestFleetExemptBackend:
+    """The chat-local fleet-host exemption over the shared SSRF guard."""
 
     @pytest.mark.asyncio
     async def test_fleet_host_connects_by_name_without_resolving(self) -> None:
-        """A fleet-component host is exempt and connected by name."""
+        """A fleet-component host is exempt and connected by name.
+
+        A fleet host is never resolved (by name) and never routed through the
+        shared guard — its private container address is reachable by design.
+        """
         inner = _FakeInnerBackend()
-        backend = _SSRFGuardBackend({"mail"}, inner=inner)
+        guard = _FakeGuardBackend(inner)
+        backend = _FleetExemptBackend({"mail"}, guard)
         with mock.patch(
             "robotsix_chat.common.http_fetch.socket.getaddrinfo",
             side_effect=AssertionError("fleet host should not be resolved"),
         ):
             await backend.connect_tcp("mail", 8080)
         assert inner.connected_host == "mail"
+        assert guard.connected_hosts == []
 
     @pytest.mark.asyncio
-    async def test_unresolvable_host_refused(self) -> None:
-        """A host that fails DNS resolution is refused (safe default)."""
+    async def test_non_fleet_host_delegated_to_guard(self) -> None:
+        """Any non-fleet host is delegated to the shared SSRF guard."""
         inner = _FakeInnerBackend()
-        backend = _SSRFGuardBackend(set(), inner=inner)
-        with (
-            mock.patch(
-                "robotsix_chat.common.http_fetch.socket.getaddrinfo",
-                side_effect=socket.gaierror("Name or service not known"),
-            ),
-            pytest.raises(httpcore.ConnectError),
-        ):
-            await backend.connect_tcp("no-such-host.invalid", 80)
+        guard = _FakeGuardBackend(inner)
+        backend = _FleetExemptBackend({"mail"}, guard)
+        await backend.connect_tcp("example.com", 443)
+        assert guard.connected_hosts == ["example.com"]
+        assert inner.connected_host is None  # not connected straight to raw
+
+    @pytest.mark.asyncio
+    async def test_fleet_host_empty_set_delegates_everything(self) -> None:
+        """With an empty exemption set every host goes through the guard."""
+        inner = _FakeInnerBackend()
+        guard = _FakeGuardBackend(inner)
+        backend = _FleetExemptBackend(set(), guard)
+        await backend.connect_tcp("mail", 8080)
+        assert guard.connected_hosts == ["mail"]
         assert inner.connected_host is None
 
 
 class TestBuildSSRFGuardedClient:
-    """The factory wires an SSRF-guarded pool into an httpx client."""
+    """The factory builds a shared SSRF-guarded httpx client."""
 
-    def test_pool_uses_guard_backend(self) -> None:
-        """The pool routes connections through the guard backend."""
-        pool = SSRFGuardPool(set())
-        assert isinstance(pool._network_backend, _SSRFGuardBackend)
-
-    def test_client_uses_guard_pool_and_redirect_config(self) -> None:
-        """The client's transport is backed by the guard pool."""
+    def test_client_uses_shared_transport_and_forwards_config(self) -> None:
+        """The client's transport is the shared SSRFGuardTransport, and the
+        timeout / follow_redirects / max_redirects options are forwarded to
+        the client."""
         client = build_ssrf_guarded_client(
             timeout=5.0,
             fleet_hosts=set(),
             follow_redirects=True,
             max_redirects=3,
         )
-        assert isinstance(client._transport._pool, SSRFGuardPool)
+        assert isinstance(client._transport, SSRFGuardTransport)
         assert client.follow_redirects is True
         assert client.max_redirects == 3
+        assert client.timeout == httpx.Timeout(5.0)
+
+    def test_client_empty_fleet_hosts_leaves_shared_transport_unmodified(self) -> None:
+        """Empty fleet_hosts (common case) returns the plain shared guard."""
+        client = build_ssrf_guarded_client(timeout=5.0, fleet_hosts=set())
+        assert isinstance(client._transport, SSRFGuardTransport)
+        # No chat-local wrapper — the pool backend is the shared guard backend.
+        assert not isinstance(
+            client._transport._pool._network_backend, _FleetExemptBackend
+        )
+
+    def test_client_non_empty_fleet_hosts_wraps_guard_for_exemption(self) -> None:
+        """Non-empty fleet_hosts wraps the shared guard for the exemption."""
+        client = build_ssrf_guarded_client(timeout=5.0, fleet_hosts={"mail"})
+        assert isinstance(
+            client._transport._pool._network_backend, _FleetExemptBackend
+        )
 
     def test_client_ignores_environment_proxies(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """trust_env=False: an env proxy can never route around the guard."""
+        """trust_env=False on both client and transport: an env proxy can never
+        route around the guard."""
         monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
         monkeypatch.setenv("ALL_PROXY", "http://proxy.invalid:3128")
         client = build_ssrf_guarded_client(timeout=5.0, fleet_hosts=set())
         assert client.trust_env is False
         assert not client._mounts
-        assert isinstance(client._transport._pool, SSRFGuardPool)
