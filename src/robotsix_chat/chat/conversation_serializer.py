@@ -18,7 +18,7 @@ from pathlib import Path
 
 from robotsix_chat.config.constants import clamp_persisted_model_level
 
-from .conversation import (
+from .conversation_common import (
     _DEFAULT_TITLE,
     Session,
     _derive_title,
@@ -132,9 +132,7 @@ class ConversationStoreSerializer:
                 continue
 
             session_id = str(entry.get("session_id", client_id))
-            title = _DEFAULT_TITLE
-            if turns:
-                title = _derive_title(turns[0][0])
+            title = _derive_title(turns[0][0])
 
             session = Session(
                 session_id=session_id,
