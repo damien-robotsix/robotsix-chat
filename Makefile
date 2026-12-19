@@ -1,4 +1,4 @@
-.PHONY: install test lint lint-md format fmt-md format-check typecheck spellcheck check-sse-types check-activity-kinds clean all
+.PHONY: install test lint lint-md format fmt-md format-check typecheck spellcheck check-sse-types check-subsession-kinds check-subsession-statuses check-activity-kinds check-image-mime-sync clean all
 
 SOURCES = src/robotsix_chat tests
 
@@ -37,11 +37,11 @@ check-subsession-kinds:
 check-subsession-statuses:
 	python scripts/check_subsession_statuses.py
 
-check-autonomous-states:
-	python scripts/check_autonomous_states.py
-
 check-activity-kinds:
 	python scripts/check_activity_kinds.py
+
+check-image-mime-sync:
+	python scripts/check_image_mime_sync.py
 
 spellcheck:          ## Run spell-checking (typos)
 	uv run pre-commit run typos --all-files
