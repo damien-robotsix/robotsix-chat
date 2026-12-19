@@ -209,6 +209,8 @@ modules:
     paths:
       - src/robotsix_chat/chat/__init__.py
       - src/robotsix_chat/chat/conversation.py
+      - src/robotsix_chat/chat/conversation_common.py
+      - src/robotsix_chat/chat/conversation_serializer.py
       - src/robotsix_chat/chat/summarize.py
       - src/robotsix_chat/chat/actions.py
       - src/robotsix_chat/chat/events.py
