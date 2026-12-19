@@ -304,6 +304,7 @@ modules:
       - src/robotsix_chat/repo/direct/client_pr_operations.py
       - src/robotsix_chat/repo/direct/github_tools.py
       - src/robotsix_chat/repo/direct/github_tools_ci.py
+      - src/robotsix_chat/repo/direct/github_tools_creation.py
       - src/robotsix_chat/repo/direct/skill.md
       - src/robotsix_chat/repo/direct/trivy_parser.py
       - tests/repo/direct/__init__.py
