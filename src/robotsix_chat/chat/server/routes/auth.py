@@ -15,6 +15,7 @@ import logging
 import time
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
+from prometheus_client import Counter
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse
@@ -48,6 +49,40 @@ def _domain_allowed(url: str, allowed_domains: list[str]) -> bool:
     if hostname is None:
         return False
     return hostname in allowed_domains
+
+
+def _validated_redirect_to(
+    request: Request, auth: MobileAuthSettings, metric: Counter, log_prefix: str
+) -> str:
+    """Return the validated ``redirect_to`` query param, or raise 400.
+
+    The deep-link must be present and its hostname must be in the
+    allowed redirect domains — this is the SSO redirect security gate.
+    ``metric`` and ``log_prefix`` distinguish the calling endpoint.
+    """
+    redirect_to = request.query_params.get("redirect_to")
+    if not redirect_to:
+        metric.labels(status="400").inc()
+        raise HTTPException(
+            status_code=400,
+            detail="redirect_to query parameter is required",
+        )
+    if not _domain_allowed(redirect_to, auth.allowed_redirect_domains):
+        REDIRECT_VALIDATION_REJECTIONS.inc()
+        metric.labels(status="400").inc()
+        logger.warning(
+            f"{log_prefix}: redirect validation rejected",
+            extra={
+                "redirect_to": redirect_to,
+                "allowed_domains": auth.allowed_redirect_domains,
+                "event": "redirect_validation_rejection",
+            },
+        )
+        raise HTTPException(
+            status_code=400,
+            detail="redirect_to domain is not in the allowlist",
+        )
+    return redirect_to
 
 
 def _sign_token(subject: str, secret: str, ttl: int) -> str:
@@ -99,29 +134,9 @@ async def auth_login_endpoint(request: Request) -> RedirectResponse:
     """
     auth = _get_mobile_auth(request)
 
-    redirect_to = request.query_params.get("redirect_to")
-    if not redirect_to:
-        AUTH_LOGIN_REQUESTS.labels(status="400").inc()
-        raise HTTPException(
-            status_code=400,
-            detail="redirect_to query parameter is required",
-        )
-
-    if not _domain_allowed(redirect_to, auth.allowed_redirect_domains):
-        REDIRECT_VALIDATION_REJECTIONS.inc()
-        AUTH_LOGIN_REQUESTS.labels(status="400").inc()
-        logger.warning(
-            "auth_login: redirect validation rejected",
-            extra={
-                "redirect_to": redirect_to,
-                "allowed_domains": auth.allowed_redirect_domains,
-                "event": "redirect_validation_rejection",
-            },
-        )
-        raise HTTPException(
-            status_code=400,
-            detail="redirect_to domain is not in the allowlist",
-        )
+    redirect_to = _validated_redirect_to(
+        request, auth, AUTH_LOGIN_REQUESTS, "auth_login"
+    )
 
     # Build the callback URL that tinyauth will redirect back to.
     # It includes the original redirect_to so the callback handler
@@ -159,29 +174,9 @@ async def auth_callback_endpoint(request: Request) -> RedirectResponse:
     """
     auth = _get_mobile_auth(request)
 
-    redirect_to = request.query_params.get("redirect_to")
-    if not redirect_to:
-        AUTH_CALLBACK_REQUESTS.labels(status="400").inc()
-        raise HTTPException(
-            status_code=400,
-            detail="redirect_to query parameter is required",
-        )
-
-    if not _domain_allowed(redirect_to, auth.allowed_redirect_domains):
-        REDIRECT_VALIDATION_REJECTIONS.inc()
-        AUTH_CALLBACK_REQUESTS.labels(status="400").inc()
-        logger.warning(
-            "auth_callback: redirect validation rejected",
-            extra={
-                "redirect_to": redirect_to,
-                "allowed_domains": auth.allowed_redirect_domains,
-                "event": "redirect_validation_rejection",
-            },
-        )
-        raise HTTPException(
-            status_code=400,
-            detail="redirect_to domain is not in the allowlist",
-        )
+    redirect_to = _validated_redirect_to(
+        request, auth, AUTH_CALLBACK_REQUESTS, "auth_callback"
+    )
 
     # The identity is set by the tinyauth edge proxy in the header.
     subject = request.headers.get(auth.subject_header)
