@@ -104,4 +104,3 @@ jobs:
               });
               core.info(`Opened issue #${issue.number}`);
             }
-GHSA-rr9w-vmjp-9cg9  # pillow 13.0.0 (CVE-2026-137940): no fixed release available yet — auto-clears when a fix ships
