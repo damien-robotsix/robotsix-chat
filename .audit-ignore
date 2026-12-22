@@ -12,3 +12,4 @@
 # (CVE-2026-69247; uv.lock pins cryptography 50.0.0, the fixed release).
 # GHSA-w8v5-vhqr-4h9v (diskcache CVE-2025-69872) dropped: diskcache is no
 # longer in uv.lock, so uv no longer reports the advisory.
+GHSA-rr9w-vmjp-9cg9  # pillow 13.0.0 (CVE-2026-137940); no fixed pillow release exists yet — auto-clears via --ignore-until-fixed once one ships
