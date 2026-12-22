@@ -44,9 +44,10 @@ CVE-2026-89156
 # libpcre2-8-0 10.46-1~deb13u1 -> 10.46-1~deb13u3
 CVE-2026-103111
 
-# libc6 / libc-bin 2.41-12+deb13u3 -> 2.41-12+deb13u4
+# libc6 / libc-bin 2.41-12+deb13u3 -> 2.41-12+deb13u6
 CVE-2026-5928
 CVE-2026-5450
+CVE-2026-136270
 
 # gzip 1.13-1 -> 1.13-1+deb13u1
 CVE-2026-41992
@@ -54,3 +55,6 @@ CVE-2026-41991
 
 # libzstd1 1.5.7+dfsg-1 -> 1.5.7+dfsg-1+deb13u1
 CVE-2026-124851
+
+# shadow-utils -> 1:4.17.5-0+deb13u1
+CVE-2026-150246
