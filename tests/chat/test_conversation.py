@@ -222,16 +222,6 @@ def test_record_keeps_a_seeded_title() -> None:
     assert sessions[0]["title"] == "mail-triage — 2026-10-02 06:00"
 
 
-def test_record_for_owner_writes_to_active_session() -> None:
-    """``record_for_owner`` records into the owner's active session."""
-    store = _store()
-
-    sid = cast(str, store.create_session("c1")["session_id"])
-    store.record_for_owner("c1", "hello", "hi")
-
-    assert store.history(sid) == [("hello", "hi")]
-
-
 def test_two_sessions_independent_history() -> None:
     """Two sessions under the same owner keep independent histories."""
     store = _store()

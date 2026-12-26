@@ -748,28 +748,15 @@ class ConversationStore:
 
         self._persist()
 
-    def record_for_owner(
-        self, owner_id: str, user_message: str, assistant_reply: str
-    ) -> None:
-        """Record a turn into *owner_id*'s active session.
-
-        Best-effort: if the owner has no active session the turn is dropped.
-        """
-        owner_id = canonical_owner_id(owner_id)
-        owner = self._owners.get(owner_id)
-        if owner is None:
-            return
-        self.record(owner.active_session_id, owner_id, user_message, assistant_reply)
-
     def record_for_session(
         self, session_id: str, user_message: str, assistant_reply: str
     ) -> None:
         """Record a turn into the exact *session_id*.
 
-        Unlike :meth:`record_for_owner`, this targets one specific session
-        rather than an owner's *active* session — so background-task and
-        check-loop results land in the session that spawned them, even if the
-        user has since switched to a different session.
+        Unlike recording into an owner's *active* session, this targets one
+        specific session — so background-task and check-loop results land in
+        the session that spawned them, even if the user has since switched to
+        a different session.
 
         The session is lazily created if missing (e.g. a tick fires before the
         first turn was persisted), so the turn is never silently dropped.  The

@@ -12,9 +12,6 @@ Settings.model_post_init  # noqa: B018  # unused method (pydantic hook)
 # pydantic __context parameter — required by pydantic's model_post_init signature
 Settings.model_post_init.__context  # noqa: B018  # unused variable (pydantic param)
 
-# conversation.py — public API consumed from tests/test_conversation.py
-_ = ConversationStore.record_for_owner  # unused method (used from tests)
-
 # conversation.py — subject-aware trim API, exercised from
 # tests/chat/test_conversation.py.
 _ = ConversationStore.has_new_input_since_trim  # unused method (trim, not yet wired)
