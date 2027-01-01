@@ -83,7 +83,7 @@ ______________________________________________________________________
 ```text
 HTTP POST /chat  {"message": "...", "session_id": "...", "images": [...]}
   │
-  ├─ CorrelationIdMiddleware     injects X-Request-ID into log context
+  ├─ CorrelationIdMiddleware     reads X-Correlation-ID / X-Request-ID into log context
   ├─ [optional] CORS / BasicAuth
   │
   └─ chat_endpoint(request)

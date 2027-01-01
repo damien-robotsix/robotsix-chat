@@ -13,9 +13,9 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator, Callable
 from importlib import resources
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
-from asgi_correlation_id import CorrelationIdMiddleware
+from robotsix_http.fastapi import create_correlation_id_middleware
 from secure import (
     ContentSecurityPolicy,
     CrossOriginOpenerPolicy,
@@ -349,8 +349,9 @@ def create_app(
         cors_allow_origins: Origins permitted to call ``/chat`` cross-origin
             (e.g. when the UI is hosted separately). ``None`` (default)
             adds no CORS headers; ``["*"]`` allows any origin.
-        correlation_id_header: HTTP header name for the correlation /
-            request-id. Default ``X-Request-ID``.
+        correlation_id_header: HTTP header name for the incoming
+            request-id (read after the fleet-standard ``X-Correlation-ID``).
+            Default ``X-Request-ID``.
         conversation_store: Tracks per-client multi-turn conversation history
             and trace sessions. ``None`` (default) builds one with default
             settings.
@@ -493,11 +494,12 @@ def create_app(
             )
         )
 
-    # CorrelationIdMiddleware is outermost so every request (and its log lines)
-    # carries a request id. Authentication is centralized at the
-    # central-deploy gateway — the app adds no auth layer of its own.
+    # StructlogContextMiddleware sits after the shared robotsix-http
+    # correlation middleware (registered outermost post-construction below),
+    # which binds the request's correlation id into structlog's contextvars.
+    # Authentication is centralized at the central-deploy gateway — the app
+    # adds no auth layer of its own.
     middleware = [
-        Middleware(CorrelationIdMiddleware, header_name=correlation_id_header),
         Middleware(StructlogContextMiddleware),
     ]
     if cors_allow_origins:
@@ -530,6 +532,21 @@ def create_app(
             on_shutdown=on_shutdown,
             app=_app,
         ),
+    )
+    # Correlation middleware, outermost so every request (and its log lines)
+    # carries a correlation id. Adopts the fleet standard: reads the first of
+    # ``X-Correlation-ID`` / ``X-Request-ID`` (the latter via
+    # ``correlation_id_header``), echoes it back on ``X-Correlation-ID``, and
+    # binds both ``correlation_id`` and ``request_id`` structlog contextvars.
+    # Registered post-construction via ``add_middleware`` so it ends up
+    # outermost, directly before StructlogContextMiddleware.
+    # robotsix-http types the app as ``FastAPI``, but the factory only needs
+    # Starlette's ``add_middleware`` (Starlette is FastAPI's base class), so
+    # the plain Starlette app satisfies it at runtime.
+    create_correlation_id_middleware(
+        cast(Any, app),
+        header_name=("X-Correlation-ID", correlation_id_header),
+        context_field=("correlation_id", "request_id"),
     )
     app.state.agent = agent
     # The main agent's memory backend, surfaced for GET /health so a frozen
