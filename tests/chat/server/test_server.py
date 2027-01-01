@@ -1693,20 +1693,51 @@ def test_sse_response_factory_headers() -> None:
 
 
 @pytest.mark.asyncio
-async def test_custom_correlation_id_header_in_response() -> None:
-    """Echo a custom correlation ID header in the response.
+async def test_fleet_correlation_id_header_preferred_in_response() -> None:
+    """Echo the fleet-standard correlation headers back in the response.
 
-    The ``correlation_id_header`` name reaches the middleware and is
-    reflected back.
+    The shared robotsix-http correlation middleware reads the first of
+    ``X-Correlation-ID`` / ``X-Request-ID`` and echoes it back on
+    ``X-Correlation-ID``.
     """
-    async with mock_app(correlation_id_header="X-Custom-ID") as f:
+    async with mock_app() as f:
         response = await f.client.get(
             "/health",
-            headers={"X-Custom-ID": "11111111-1111-1111-1111-111111111111"},
+            headers={
+                "X-Correlation-ID": "cid-fleet",
+                "X-Request-ID": "cid-request",
+            },
         )
 
     assert response.status_code == 200
-    assert response.headers["X-Custom-ID"] == "11111111-1111-1111-1111-111111111111"
+    assert response.headers["X-Correlation-ID"] == "cid-fleet"
+
+
+@pytest.mark.asyncio
+async def test_request_id_header_fallback_in_response() -> None:
+    """Echo ``X-Request-ID`` back on ``X-Correlation-ID`` when no fleet id is sent."""
+    request_id = "11111111-1111-1111-1111-111111111111"
+    async with mock_app() as f:
+        response = await f.client.get("/health", headers={"X-Request-ID": request_id})
+
+    assert response.status_code == 200
+    assert response.headers["X-Correlation-ID"] == request_id
+
+
+@pytest.mark.asyncio
+async def test_custom_correlation_id_header_in_response() -> None:
+    """A custom request-id header (``correlation_id_header``) is still read.
+
+    The fleet-standard ``X-Correlation-ID`` remains the response header; the
+    custom ``correlation_id_header`` supplies the request-id source read after
+    ``X-Correlation-ID``.
+    """
+    request_id = "11111111-1111-1111-1111-111111111111"
+    async with mock_app(correlation_id_header="X-Custom-ID") as f:
+        response = await f.client.get("/health", headers={"X-Custom-ID": request_id})
+
+    assert response.status_code == 200
+    assert response.headers["X-Correlation-ID"] == request_id
 
 
 # ---------------------------------------------------------------------------
