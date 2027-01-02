@@ -443,6 +443,7 @@ modules:
       - src/robotsix_chat/subsessions/skill.md
       - src/robotsix_chat/subsessions/slot_budget.py
       - src/robotsix_chat/subsessions/slot_budget_wiring.py
+      - src/robotsix_chat/subsessions/spawn_control_tools.py
       - src/robotsix_chat/subsessions/subsession_waits.py
       - src/robotsix_chat/subsessions/subsession_types.py
       - src/robotsix_chat/subsessions/tools.py
