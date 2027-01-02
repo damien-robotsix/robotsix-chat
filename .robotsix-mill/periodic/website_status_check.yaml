@@ -23,7 +23,7 @@ system_prompt: |
   - Project name
   - Source document type (client email, specification, SOW, internal spec)
   - Source document identifier or date (e.g., "Renato email 31 Aug 2026")
-  - Stored location (file-hub, memory note, or external reference)
+  - Stored location (file-hub, or external reference)
 
   ### What to compare
 
