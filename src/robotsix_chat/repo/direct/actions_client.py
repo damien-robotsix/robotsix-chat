@@ -10,12 +10,16 @@ Shares the same GitHub App authentication plumbing as
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
-from dataclasses import dataclass
-from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from robotsix_chat.common.http import safe_http_request
+
+from .check_run_summary import CheckRunSummary, summarize_check_runs
+from .failure_classify import (
+    StartupFailureClass,
+    StartupFailureClassification,
+    _classify_startup_failure,
+)
 
 if TYPE_CHECKING:
     from robotsix_chat.config import DirectRepoSettings
@@ -23,187 +27,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Conclusions that prove a run reached real job execution — a terminal
-# verdict on actual jobs — as opposed to ``startup_failure`` (rejected
-# before any job), ``cancelled`` / ``stale``, or a pending status.
-_JOB_EXECUTION_CONCLUSIONS: frozenset[str] = frozenset(
-    {"success", "failure", "timed_out", "action_required"}
-)
-
-# Check-run conclusions that make a commit's CI RED.  ``skipped`` and
-# ``neutral`` are not failures; ``stale`` runs were superseded by a newer
-# check-run of the same name and are dropped by ``filter=latest``.
-_CHECK_RUN_FAILURE_CONCLUSIONS: frozenset[str] = frozenset(
-    {"failure", "timed_out", "cancelled", "action_required", "startup_failure"}
-)
-
-
-@dataclass(frozen=True)
-class CheckRunSummary:
-    """Verdict over EVERY check-run of one commit.
-
-    Built by :func:`summarize_check_runs` from the Checks API
-    (``GET /repos/{owner}/{repo}/commits/{ref}/check-runs``), which lists
-    every check-run regardless of which workflow produced it.  The
-    workflow-runs listing (``/actions/runs``) is NOT a substitute: it is
-    paginated by recency, so a ``per_page=5`` read on a repo with nine
-    workflows silently drops the one carrying the test job (2026-10-25:
-    chat #2208 was merged on "all 5 checks success" while its ``Tests``
-    check-run had been FAILED for 3.5 h).
-    """
-
-    total: int
-    succeeded: int
-    skipped: int
-    failed: tuple[str, ...]
-    pending: tuple[str, ...]
-
-    @property
-    def verdict(self) -> str:
-        """``"red"``, ``"pending"``, ``"none"`` or ``"green"``."""
-        if self.failed:
-            return "red"
-        if self.pending:
-            return "pending"
-        if self.total == 0:
-            return "none"
-        return "green"
-
-    def describe(self) -> str:
-        """One line a model can quote: the verdict first, then the evidence."""
-        completed = self.total - len(self.pending)
-        if self.failed:
-            pending = f"; {len(self.pending)} still running" if self.pending else ""
-            return (
-                f"RED — {len(self.failed)} failed check-run(s): "
-                f"{', '.join(self.failed)}{pending} "
-                f"(completed {completed}/{self.total})"
-            )
-        if self.pending:
-            return (
-                f"PENDING — {len(self.pending)} check-run(s) still running: "
-                f"{', '.join(self.pending)} "
-                f"(completed {completed}/{self.total}, 0 failed)"
-            )
-        if self.total == 0:
-            return "NONE — no check-runs reported for this commit yet"
-        return (
-            f"GREEN — all {self.total} check-run(s) completed without failure "
-            f"({self.succeeded} success, {self.skipped} skipped/neutral)"
-        )
-
-
-def summarize_check_runs(check_runs: list[dict[str, Any]]) -> CheckRunSummary:
-    """Fold raw check-run dicts into a :class:`CheckRunSummary`.
-
-    A check-run whose ``status`` is not ``completed`` is pending whatever
-    its ``conclusion`` says (GitHub reports ``conclusion: null`` or ``""``
-    for in-progress runs).
-    """
-    succeeded = skipped = 0
-    failed: list[str] = []
-    pending: list[str] = []
-    for cr in check_runs:
-        name = str(cr.get("name") or "?")
-        if str(cr.get("status") or "").lower() != "completed":
-            pending.append(name)
-            continue
-        conclusion = str(cr.get("conclusion") or "").lower()
-        if conclusion in _CHECK_RUN_FAILURE_CONCLUSIONS:
-            failed.append(name)
-        elif conclusion == "success":
-            succeeded += 1
-        else:
-            skipped += 1
-    return CheckRunSummary(
-        total=len(check_runs),
-        succeeded=succeeded,
-        skipped=skipped,
-        failed=tuple(failed),
-        pending=tuple(pending),
-    )
-
-
-class StartupFailureClass(StrEnum):
-    """Deterministic root-cause plane for a zero-job ``startup_failure`` run."""
-
-    PER_WORKFLOW_CONFIG = "per_workflow_config"
-    ACCOUNT_OR_RUNNER = "account_or_runner"
-
-
-@dataclass(frozen=True)
-class StartupFailureClassification:
-    """Result of :func:`_classify_startup_failure`.
-
-    ``classification`` picks the root-cause plane; ``summary`` is a
-    one-line human-readable explanation.
-    """
-
-    classification: StartupFailureClass
-    summary: str
-
-
-def _classify_startup_failure(
-    failing_run: dict[str, Any],
-    latest_by_wf: Mapping[Any, dict[str, Any]],
-) -> StartupFailureClassification:
-    """Classify a ``startup_failure`` (zero-job) run deterministically — pure, no I/O.
-
-    An account-level cause (billing lapse, org-wide Actions disablement,
-    no available runners) zeroes out **every** workflow on a commit at once,
-    whereas a per-workflow config cause leaves sibling workflows on the same
-    commit running.  This helper turns that into a fact by checking
-    *latest_by_wf* for sibling runs on the failing run's ``head_sha`` whose
-    ``conclusion`` proves real job execution (``success`` / ``failure`` /
-    ``timed_out`` / ``action_required`` — NOT ``startup_failure``,
-    ``cancelled`` / ``stale``, or a pending status).
-
-    Args:
-        failing_run: The failing (zero-job) run dict.  Must carry
-            ``head_sha`` (string) and ``id`` (to exclude itself).
-        latest_by_wf: Mapping of ``workflow_id`` to the latest run dict
-            per workflow (sibling candidates on any branch).
-
-    Returns:
-        ``PER_WORKFLOW_CONFIG`` when at least one sibling on the same
-        commit reached job execution; ``ACCOUNT_OR_RUNNER`` when every
-        workflow on the commit produced zero jobs, or there are no
-        siblings at all.
-
-    """
-    head_sha = failing_run.get("head_sha")
-    failing_id = failing_run.get("id")
-
-    executed: list[dict[str, Any]] = []
-    for sibling in latest_by_wf.values():
-        if sibling.get("head_sha") != head_sha:
-            continue
-        if failing_id is not None and sibling.get("id") == failing_id:
-            continue
-        conclusion = str(sibling.get("conclusion") or "").lower()
-        if conclusion in _JOB_EXECUTION_CONCLUSIONS:
-            executed.append(sibling)
-
-    if executed:
-        names = ", ".join(
-            str(sibling.get("name") or "").strip() or "?" for sibling in executed
-        )
-        return StartupFailureClassification(
-            classification=StartupFailureClass.PER_WORKFLOW_CONFIG,
-            summary=(
-                f"{len(executed)} sibling workflow(s) ran jobs on "
-                f"{head_sha} ({names}) → per-workflow config issue, "
-                f"not an account-level problem"
-            ),
-        )
-    return StartupFailureClassification(
-        classification=StartupFailureClass.ACCOUNT_OR_RUNNER,
-        summary=(
-            f"no sibling workflow on {head_sha} reached job execution → "
-            f"account/runner plane implicated (operator action, "
-            f"not a workflow-file edit)"
-        ),
-    )
+__all__ = [
+    "ActionsClient",
+    "CheckRunSummary",
+    "StartupFailureClass",
+    "StartupFailureClassification",
+    "summarize_check_runs",
+]
 
 
 class ActionsClient:
