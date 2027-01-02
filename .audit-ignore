@@ -12,3 +12,7 @@
 # (CVE-2026-69247; uv.lock pins cryptography 50.0.0, the fixed release).
 # GHSA-w8v5-vhqr-4h9v (diskcache CVE-2025-69872) dropped: diskcache is no
 # longer in uv.lock, so uv no longer reports the advisory.
+#
+# Active ignores (--ignore-until-fixed, so each auto-clears once a fixed
+# release ships):
+GHSA-rr9w-vmjp-9cg9  # pillow 13.0.0 ImageMath integer div/mod hardware exception (CVE-2026-137940); no fixed release upstream yet.  # expires: 2027-07-01
